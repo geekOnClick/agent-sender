@@ -1,12 +1,15 @@
 /**
  * Интеграционный тест цикла агента с моком модели и stub MCP-тулами.
  *
- * Проверяет полный ReAct-прогон:
- * 1. Модель вызывает read_meter_readings → реальный тул читает fixture .docx.
- * 2. Модель вызывает mail.connect (stub) → успех.
- * 3. Модель вызывает mail.send (stub) → HITL interrupt.
- * 4. Resume с approve → mail.send возвращает ready:true/messageId.
- * 5. Модель финальный текст → агент завершает.
+ * Проверяет полный ReAct-прогон с двумя типами счётчиков:
+ * 1. Модель вызывает read_meter_readings({ meterType: "electricity" }) → реальный тул.
+ * 2. Модель вызывает read_meter_readings({ meterType: "water" }) → реальный тул.
+ * 3. Модель вызывает mail.connect (stub) → успех.
+ * 4. Модель вызывает mail.send для электричества → HITL interrupt.
+ * 5. Resume с approve → mail.send возвращает ready:true/messageId.
+ * 6. Модель вызывает mail.send для воды → HITL interrupt.
+ * 7. Resume с approve → mail.send возвращает ready:true/messageId.
+ * 8. Модель финальный текст → агент завершает.
  *
  * Мок модели: FakeToolCallingModel возвращает заранее заданную последовательность
  * AIMessage с tool_calls / финальным текстом.
@@ -76,7 +79,12 @@ const mailConnectStub = tool(
 
 /** Stub mail.send тул — возвращает success с messageId. */
 const mailSendStub = tool(
-  async () => JSON.stringify({ ready: true, messageId: 'stub-msg-123', recipients: ['recipient@example.com'] }),
+  async () =>
+    JSON.stringify({
+      ready: true,
+      messageId: 'stub-msg-' + Math.random().toString(36).slice(2, 8),
+      recipients: ['recipient@example.com'],
+    }),
   {
     name: 'mail.send',
     description: 'stub mail.send',
@@ -93,114 +101,157 @@ const mailSendStub = tool(
 );
 
 /** Путь к fixture .docx для теста. */
-const fixtureDocx = join(fixturesDir, 'valid-meter.docx');
+const electricityDocx = join(fixturesDir, 'valid-meter.docx');
+const waterDocx = join(fixturesDir, 'water-meter.docx');
 
-describe('ReAct-цикл агента (интеграция с моками)', () => {
+describe('ReAct-цикл агента (интеграция с моками, два типа счётчиков)', () => {
   beforeAll(() => {
-    process.env.DOCX_PATH = fixtureDocx;
+    process.env.DOCX_PATH_ELECTRICITY = electricityDocx;
+    process.env.DOCX_PATH_WATER = waterDocx;
   });
 
-  it('выполняет read_meter → mail.connect → mail.send(interrupt) → resume → успех', async () => {
-    // Задаём последовательность ответов модели.
-    const model = new FakeToolCallingModel([
-      // 1. Модель вызывает read_meter_readings.
-      new AIMessage({
-        content: 'Читаю показания счётчика.',
-        tool_calls: [
-          { id: 'call-1', name: 'read_meter_readings', args: {} },
-        ],
-      }),
-      // 2. Модель вызывает mail.connect.
-      new AIMessage({
-        content: 'Подключаюсь к ящику.',
-        tool_calls: [
-          { id: 'call-2', name: 'mail.connect', args: { login: 'test@yandex.ru', provider: 'yandex' } },
-        ],
-      }),
-      // 3. Модель вызывает mail.send (вызовет HITL interrupt).
-      new AIMessage({
-        content: 'Отправляю письмо.',
-        tool_calls: [
-          {
-            id: 'call-3',
-            name: 'mail.send',
-            args: {
-              login: 'test@yandex.ru',
-              mail: {
-                to: [{ address: 'recipient@example.com' }],
-                subject: 'Показания счетчиков 1292',
-                text: 'Добрый день, прошу Вас принять показания счетчиков по договору 1292\\1\\1 на 19.11.26 - 07574',
+  it(
+    'выполняет read(electricity) → read(water) → mail.connect → mail.send(эл-во) → resume → mail.send(вода) → resume → успех',
+    async () => {
+      const model = new FakeToolCallingModel([
+        // 1. Модель вызывает read_meter_readings для обоих типов параллельно.
+        new AIMessage({
+          content: 'Читаю показания обоих счётчиков.',
+          tool_calls: [
+            { id: 'call-1', name: 'read_meter_readings', args: { meterType: 'electricity' } },
+            { id: 'call-2', name: 'read_meter_readings', args: { meterType: 'water' } },
+          ],
+        }),
+        // 2. Модель вызывает mail.connect.
+        new AIMessage({
+          content: 'Подключаюсь к ящику.',
+          tool_calls: [
+            { id: 'call-3', name: 'mail.connect', args: { login: 'test@yandex.ru', provider: 'yandex' } },
+          ],
+        }),
+        // 3. Модель вызывает mail.send для электричества (вызовет HITL interrupt).
+        new AIMessage({
+          content: 'Отправляю письмо с показаниями электричества.',
+          tool_calls: [
+            {
+              id: 'call-4',
+              name: 'mail.send',
+              args: {
+                login: 'test@yandex.ru',
+                mail: {
+                  to: [{ address: 'electric@example.com' }],
+                  subject: 'Показания счетчиков 1292',
+                  text: 'Добрый день, прошу Вас принять показания счетчиков по договору 1292\\1\\1 на 19.11.26 - 07574',
+                },
+                confirm: true,
               },
-              confirm: true,
             },
+          ],
+        }),
+        // 4. После resume электричества — модель вызывает mail.send для воды.
+        new AIMessage({
+          content: 'Отправляю письмо с показаниями воды.',
+          tool_calls: [
+            {
+              id: 'call-5',
+              name: 'mail.send',
+              args: {
+                login: 'test@yandex.ru',
+                mail: {
+                  to: [{ address: 'water1@example.com' }, { address: 'water2@example.com' }],
+                  subject: 'Показания счетчиков по договору №118',
+                  text: 'Добрый день, показания счетчиков по договору №118 на 19.11.26:\nБусыгина д.45А: 00328',
+                },
+                confirm: true,
+              },
+            },
+          ],
+        }),
+        // 5. Финальный ответ модели (после resume воды).
+        new AIMessage({
+          content:
+            '✅ Оба письма успешно отправлены. ' +
+            'Электричество: Message-ID stub-msg-elec. Вода: Message-ID stub-msg-water.',
+        }),
+      ]);
+
+      const hitl = humanInTheLoopMiddleware({
+        interruptOn: {
+          'mail.send': {
+            allowedDecisions: ['approve', 'reject'],
+            description: 'Подтвердите отправку',
           },
-        ],
-      }),
-      // 4. Финальный ответ модели (после resume).
-      new AIMessage({
-        content: '✅ Письмо успешно отправлено. Message-ID: stub-msg-123',
-      }),
-    ]);
-
-    const hitl = humanInTheLoopMiddleware({
-      interruptOn: {
-        'mail.send': {
-          allowedDecisions: ['approve', 'reject'],
-          description: 'Подтвердите отправку',
         },
-      },
-    });
+      });
 
-    const agent = createAgent({
-      model,
-      tools: [readMeterReadingsTool, mailConnectStub, mailSendStub],
-      systemPrompt: 'Ты — агент отправки показаний.',
-      middleware: [stateMiddleware, hitl],
-      checkpointer: new MemorySaver(),
-    });
+      const agent = createAgent({
+        model,
+        tools: [readMeterReadingsTool, mailConnectStub, mailSendStub],
+        systemPrompt: 'Ты — агент отправки показаний.',
+        middleware: [stateMiddleware, hitl],
+        checkpointer: new MemorySaver(),
+      });
 
-    const threadConfig = { configurable: { thread_id: 'integration-test-1' }, recursionLimit: 50 };
+      const threadConfig = {
+        configurable: { thread_id: 'integration-test-2' },
+        recursionLimit: 80,
+      };
 
-    // Первый invoke — дойдёт до interrupt на mail.send.
-    let result = await agent.invoke(
-      {
-        messages: [{ role: 'user', content: 'Отправь показания на recipient@example.com' }],
-        meterReadings: null,
-      },
-      threadConfig,
-    );
+      // Первый invoke — дойдёт до interrupt на mail.send (электричество).
+      let result = await agent.invoke(
+        {
+          messages: [{ role: 'user', content: 'Отправь показания электричества и воды' }],
+          meterReadings: { electricity: null, water: null },
+        },
+        threadConfig,
+      );
 
-    // Должен быть interrupt на mail.send.
-    expect(result.__interrupt__).toBeDefined();
-    expect(result.__interrupt__!.length).toBeGreaterThan(0);
+      // Первый interrupt — на mail.send (электричество).
+      expect(result.__interrupt__).toBeDefined();
+      expect(result.__interrupt__!.length).toBeGreaterThan(0);
 
-    // Возобновляем с approve.
-    const resumeResponse = { decisions: [{ type: 'approve' as const }] };
-    result = await agent.invoke(new Command({ resume: resumeResponse }), threadConfig);
+      // Resume #1 — подтверждаем электричество.
+      result = await agent.invoke(
+        new Command({ resume: { decisions: [{ type: 'approve' as const }] } }),
+        threadConfig,
+      );
 
-    // Не должно быть interrupt после resume.
-    expect(result.__interrupt__).toBeUndefined();
+      // Второй interrupt — на mail.send (вода).
+      expect(result.__interrupt__).toBeDefined();
 
-    // Проверяем финальное сообщение.
-    const lastMessage = result.messages[result.messages.length - 1];
-    expect(typeof lastMessage.content).toBe('string');
-    expect(lastMessage.content).toContain('успешно отправлено');
-    expect(lastMessage.content).toContain('stub-msg-123');
+      // Resume #2 — подтверждаем воду.
+      result = await agent.invoke(
+        new Command({ resume: { decisions: [{ type: 'approve' as const }] } }),
+        threadConfig,
+      );
 
-    // Проверяем, что в истории есть результат mail.send с ready:true.
-    const toolMessages = result.messages.filter((m) => m.type === 'tool');
-    const sendResult = toolMessages.find((m) =>
-      JSON.stringify(m.content).includes('ready'),
-    );
-    expect(sendResult).toBeDefined();
-    expect(sendResult!).toBeDefined();
-    expect(JSON.stringify(sendResult!.content)).toContain('stub-msg-123');
+      // Не должно быть interrupt после второго resume.
+      expect(result.__interrupt__).toBeUndefined();
 
-    // Проверяем, что стейт meterReadings обновлён результатом read_meter_readings.
-    const state = await agent.getState(threadConfig);
-    const stateValues = (state as unknown as { values: { meterReadings?: string } }).values;
-    expect(stateValues.meterReadings).toBeTruthy();
-    expect(stateValues.meterReadings).toContain('19.11.26');
-    expect(stateValues.meterReadings).toContain('07574');
-  }, 30000);
+      // Проверяем финальное сообщение.
+      const lastMessage = result.messages[result.messages.length - 1];
+      expect(typeof lastMessage.content).toBe('string');
+      expect(lastMessage.content).toContain('успешно отправлены');
+
+      // Проверяем, что в истории есть два результата mail.send с ready:true.
+      const toolMessages = result.messages.filter((m) => m.type === 'tool');
+      const sendResults = toolMessages.filter((m) => m.name === 'mail.send');
+      expect(sendResults.length).toBe(2);
+      for (const sr of sendResults) {
+        expect(JSON.stringify(sr.content)).toContain('ready');
+      }
+
+      // Проверяем стейт meterReadings — оба ключа должны быть заполнены.
+      const state = await agent.getState(threadConfig);
+      const stateValues = (state as unknown as {
+        values: { meterReadings?: { electricity?: string; water?: string } };
+      }).values;
+      expect(stateValues.meterReadings).toBeTruthy();
+      expect(stateValues.meterReadings?.electricity).toContain('19.11.26');
+      expect(stateValues.meterReadings?.electricity).toContain('07574');
+      expect(stateValues.meterReadings?.water).toContain('19.11.26');
+      expect(stateValues.meterReadings?.water).toContain('00328');
+    },
+    30000,
+  );
 });

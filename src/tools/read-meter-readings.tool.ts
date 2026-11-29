@@ -1,8 +1,13 @@
 /**
  * Тул read_meter_readings — чтение показаний счётчика из .docx.
  *
- * Читает документ электроэнергия.docx через mammoth (HTML), парсит HTML-таблицу,
- * берёт последнюю строку: левая ячейка — дата (ДД.ММ.ГГ), правая — показания.
+ * Принимает параметр meterType: "electricity" | "water". По типу выбирается
+ * путь к файлу из окружения:
+ *   electricity → DOCX_PATH_ELECTRICITY (электроэнергия.docx)
+ *   water       → DOCX_PATH_WATER       (водоканал.docx)
+ *
+ * Парсит HTML-таблицу, берёт последнюю строку: левая ячейка — дата (ДД.ММ.ГГ),
+ * правая — показания. Структура таблиц идентична для обоих типов.
  *
  * Ошибки возвращаются строкой-описанием (не выбросом), чтобы LLM могла отреагировать
  * и скорректировать действия в ReAct-цикле.
@@ -13,13 +18,16 @@ import mammoth from 'mammoth';
 import { readFile } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 
+/** Типы счётчиков, поддерживаемые тулом. */
+const METER_TYPES = ['electricity', 'water'] as const;
+
 /** Схема входных параметров тулa. */
 const ReadMeterReadingsSchema = z.object({
-  path: z
-    .string()
-    .optional()
+  meterType: z
+    .enum(METER_TYPES)
     .describe(
-      'Абсолютный путь к .docx файлу. Если не указан — берётся из окружения DOCX_PATH.',
+      'Тип счётчика: "electricity" — электроэнергия (электроэнергия.docx), ' +
+      '"water" — вода (водоканал.docx). Обязательный параметр.',
     ),
 });
 
@@ -112,26 +120,46 @@ export async function readMeterReadingsFromFile(filePath: string): Promise<Meter
   return reading;
 }
 
+/**
+ * Возвращает путь к .docx по типу счётчика из переменных окружения.
+ * @throws Error если соответствующая переменная окружения не задана.
+ */
+function pathForMeterType(meterType: string): string {
+  if (meterType === 'electricity') {
+    const p = process.env.DOCX_PATH_ELECTRICITY;
+    if (!p) throw new Error('DOCX_PATH_ELECTRICITY не задан в окружении');
+    return p;
+  }
+  if (meterType === 'water') {
+    const p = process.env.DOCX_PATH_WATER;
+    if (!p) throw new Error('DOCX_PATH_WATER не задан в окружении');
+    return p;
+  }
+  throw new Error(`неизвестный тип счётчика: ${meterType}`);
+}
+
+/** Человекочитаемая метка типа для сообщений об ошибках. */
+function meterTypeLabel(meterType: string): string {
+  return meterType === 'electricity' ? 'электроэнергия' : 'вода';
+}
+
 /** LangChain-тул чтения показаний счётчика. */
 export const readMeterReadingsTool = tool(
-  async ({ path: customPath }) => {
-    const filePath = customPath ?? process.env.DOCX_PATH;
-    if (!filePath) {
-      return 'ошибка: путь к .docx не указан (аргумент path пуст, а DOCX_PATH не задан в окружении)';
-    }
-
+  async ({ meterType }) => {
     try {
+      const filePath = pathForMeterType(meterType);
       const reading = await readMeterReadingsFromFile(filePath);
       return JSON.stringify(reading);
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      return `ошибка чтения показаний: ${msg}`;
+      return `ошибка чтения показаний (${meterTypeLabel(meterType)}): ${msg}`;
     }
   },
   {
     name: 'read_meter_readings',
     description:
-      'Читает показания счётчика электроэнергии из таблицы документа .docx. ' +
+      'Читает показания счётчика из таблицы документа .docx. ' +
+      'Параметр meterType обязателен: "electricity" (электроэнергия.docx) или "water" (водоканал.docx). ' +
       'Возвращает JSON последней строки таблицы: {"date":"ДД.ММ.ГГ","value":"показания"}. ' +
       'При ошибке возвращает строку с описанием ошибки.',
     schema: ReadMeterReadingsSchema,

@@ -1,9 +1,35 @@
 /**
  * Конфигурация окружения — zod-схема + loader.
  * Все переменные читаются из .env (dotenv) и валидируются.
+ *
+ * Поддерживаются два типа счётчиков:
+ *  - electricity (электроэнергия.docx) → DOCX_PATH_ELECTRICITY
+ *  - water        (водоканал.docx)      → DOCX_PATH_WATER
+ *
+ * Получатели указываются JSON-массивами email-адресов:
+ *  - ELECTRICITY_RECIPIENT_EMAILS
+ *  - WATER_RECIPIENT_EMAILS
  */
 import 'dotenv/config';
 import { z } from 'zod';
+
+/** Тип счётчика. */
+export type MeterType = 'electricity' | 'water';
+
+/**
+ * Препроцессор: парсит строку как JSON-массив.
+ * .env хранит значения как строки, поэтому JSON-массив приходит строкой.
+ */
+const emailArray = z.preprocess((val) => {
+  if (typeof val === 'string') {
+    try {
+      return JSON.parse(val);
+    } catch {
+      return val;
+    }
+  }
+  return val;
+}, z.array(z.string().email()).min(1, 'список получателей не должен быть пустым'));
 
 /** Схема переменных окружения с валидацией. */
 const EnvSchema = z.object({
@@ -24,18 +50,22 @@ const EnvSchema = z.object({
     message: 'SENDER_PROVIDER должен быть "yandex" или "outlook"',
   }),
 
-  RECIPIENT_EMAIL: z
+  DOCX_PATH_ELECTRICITY: z
     .string()
-    .email('RECIPIENT_EMAIL должен быть валидным email-адресом'),
+    .min(1, 'DOCX_PATH_ELECTRICITY обязателен (абсолютный путь к электроэнергия.docx)'),
 
-  DOCX_PATH: z
+  DOCX_PATH_WATER: z
     .string()
-    .min(1, 'DOCX_PATH обязателен (абсолютный путь к электроэнергия.docx)'),
+    .min(1, 'DOCX_PATH_WATER обязателен (абсолютный путь к водоканал.docx)'),
+
+  ELECTRICITY_RECIPIENT_EMAILS: emailArray,
+
+  WATER_RECIPIENT_EMAILS: emailArray,
 
   EMAIL_HELPER_MCP_URL: z
     .string()
     .url('EMAIL_HELPER_MCP_URL должен быть валидным URL MCP-сервера email-helper')
-    .default('http://127.0.0.1:3000/mcp'),
+    .default('http://127.0.0.1:3002/mcp'),
 
   THREAD_ID: z
     .string()
