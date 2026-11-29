@@ -1,0 +1,39 @@
+{
+  "name": "agent-sender",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Агент-помощник отправки показаний счётчика электроэнергии (LangChain ReAct + MCP email-helper)",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "build": "tsc",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "lint": "eslint .",
+    "format": "prettier --write ."
+  },
+  "license": "UNLICENSED",
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "eslint": "^9.16.0",
+    "globals": "^17.14.0",
+    "prettier": "^3.4.2",
+    "tsx": "^4.19.2",
+    "typescript": "^5.7.2",
+    "typescript-eslint": "^8.74.0",
+    "vitest": "^2.1.8"
+  },
+  "dependencies": {
+    "@langchain/core": "^1.5.1",
+    "@langchain/langgraph": "^1.7.5",
+    "@langchain/mcp-adapters": "^2.0.3",
+    "@langchain/openai": "^1.8.5",
+    "dotenv": "^16.4.7",
+    "langchain": "^1.6.8",
+    "mammoth": "^1.8.0",
+    "zod": "^4.6.7"
+  }
+}
